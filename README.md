@@ -12,7 +12,7 @@ The three SKSE plugins every [Mantella](https://github.com/art-from-the-machine/
 
 Skyrim 1.7.99 and later ship the Address Library in a new file format. The DLLs Mantella shipped were built in 2022 and can't read it, so the game refuses to load them ("Unsupported address library format"). This repository builds the same code against CommonLibSSE-NG v13.1.0, which reads both the old and the new format. One DLL covers every game version.
 
-The Papyrus functions are the same as before, so the existing `SKSE_HTTP.psc`, `MantellaLauncher.psc` and `MantellaSubtitles.psc` scripts work unchanged.
+The Papyrus functions are the same as before, so the existing `SKSE_HTTP.psc`, `MantellaLauncher.psc` and `MantellaSubtitles.psc` scripts work unchanged. SKSE_HTTP only adds two functions (see below), which older scripts don't call.
 
 ## What was changed
 
@@ -25,6 +25,7 @@ The first commit is the original code, copied unchanged. Everything after it is 
 Fixes since then:
 
 - **SKSE_HTTP: requests no longer wait for each other.** The original sent requests through cpr's shared thread pool, which miscounts its idle threads after the first requests and then runs only one request at a time. So ending a conversation, interrupting or Show waited until the AI's reply came back. Each request now runs on its own thread, and a lock keeps the dictionaries safe while replies are read in alongside Papyrus.
+- **SKSE_HTTP: finds the people near the player, for Mantella on VR.** `GetNearbyActors(center, radius)` returns the living actors within the radius, from the game's own lists of actors around the player. Outdoors that includes the people in the neighbouring cells, which a cell's own list of references doesn't hold. Mantella uses it on VR, where PapyrusUtil's `ScanCellNPCs` crashes the game. `HasNearbyActors()` returns true, so Mantella's scripts can tell this DLL from an older one (which gives false).
 
 ## Building
 

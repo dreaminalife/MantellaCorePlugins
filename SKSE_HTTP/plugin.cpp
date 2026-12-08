@@ -412,6 +412,47 @@ void SetRaceDefaultVoiceType(RE::StaticFunctionTag*, RE::Actor* actor, RE::BGSVo
 //  Returns true, if the container has @key: value pair
 bool hasKeyRelay(RE::StaticFunctionTag*, int object, std::string key) { return hasKey(object, key); };
 
+// The living actors within radius game units of center (0 for any distance), in the same interior or worldspace, the player
+// left out. Taken from the game's lists of actors around the player, so outdoors it also finds people in the neighbouring
+// cells, which a cell's own list of references doesn't hold. Used by Mantella on VR, where PapyrusUtil's ScanCellNPCs crashes
+std::vector<RE::Actor*> GetNearbyActors(RE::StaticFunctionTag*, RE::TESObjectREFR* center, float radius) {
+    std::vector<RE::Actor*> result;
+    auto* lists = RE::ProcessLists::GetSingleton();
+    if (!center || !lists) {
+        return result;
+    }
+    const auto origin = center->GetPosition();
+    const auto* centerCell = center->GetParentCell();
+    const bool isInterior = centerCell && centerCell->IsInteriorCell();
+    const auto* centerWorld = center->GetWorldspace();
+    // High: the actors near the player. Middle high: those a little farther in the loaded area, whose AI runs less often
+    for (auto* handles : { &lists->highActorHandles, &lists->middleHighActorHandles }) {
+        for (auto& handle : *handles) {
+            const auto actorPtr = handle.get();
+            auto* actor = actorPtr.get();
+            if (!actor || actor == center || actor->IsPlayerRef() || actor->IsDead()) {
+                continue;
+            }
+            // Positions are only comparable within one interior or one worldspace
+            const auto* cell = actor->GetParentCell();
+            if (!cell) {
+                continue;
+            }
+            if (isInterior ? cell != centerCell : (cell->IsInteriorCell() || actor->GetWorldspace() != centerWorld)) {
+                continue;
+            }
+            if (radius > 0.0f && actor->GetPosition().GetDistance(origin) > radius) {
+                continue;
+            }
+            result.push_back(actor);
+        }
+    }
+    return result;
+}
+
+// True: this SKSE_HTTP.dll has GetNearbyActors. An older one doesn't know this function, and Papyrus gets false
+bool HasNearbyActors(RE::StaticFunctionTag*) { return true; }
+
 
 bool Bind(RE::BSScript::IVirtualMachine* vm) {
     std::string className = "SKSE_HTTP";
@@ -449,6 +490,9 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("SetRaceDefaultVoiceType", className, SetRaceDefaultVoiceType);
 
     vm->RegisterFunction("hasKey", className, hasKeyRelay);
+
+    vm->RegisterFunction("GetNearbyActors", className, GetNearbyActors);
+    vm->RegisterFunction("HasNearbyActors", className, HasNearbyActors);
     return true;
 };
 
