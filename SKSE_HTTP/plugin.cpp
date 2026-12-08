@@ -414,7 +414,7 @@ bool hasKeyRelay(RE::StaticFunctionTag*, int object, std::string key) { return h
 
 // The living actors within radius game units of center (0 for any distance), in the same interior or worldspace, the player
 // left out. Taken from the game's lists of actors around the player, so outdoors it also finds people in the neighbouring
-// cells, which a cell's own list of references doesn't hold. Used by Mantella on VR, where PapyrusUtil's ScanCellNPCs crashes
+// cells, which a cell's own list of references doesn't hold. Used by Mantella in place of PapyrusUtil's ScanCellNPCs
 std::vector<RE::Actor*> GetNearbyActors(RE::StaticFunctionTag*, RE::TESObjectREFR* center, float radius) {
     std::vector<RE::Actor*> result;
     auto* lists = RE::ProcessLists::GetSingleton();
