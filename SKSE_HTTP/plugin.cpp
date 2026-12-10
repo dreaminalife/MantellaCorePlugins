@@ -574,6 +574,155 @@ std::vector<RE::Actor*> FindPeopleNearby(RE::StaticFunctionTag*, RE::TESObjectRE
 bool HasFindPeopleNearby(RE::StaticFunctionTag*) { return true; }
 
 
+// ---- People's details in one call each. Every call from Papyrus waits for the next frame (~16 ms), and a loop over people, spells or
+// worn items in Papyrus makes one or more calls each. These read the same things, as Mantella's scripts did one by one
+
+namespace {
+    const char* FullName(const RE::TESForm* form) {
+        const auto* full = form ? form->As<RE::TESFullName>() : nullptr;
+        const char* name = full ? full->GetFullName() : nullptr;
+        return name ? name : "";
+    }
+
+    // Mantella's MantellaEquipmentDescriber.CanBeCast: a spell with a name, whose main effect isn't always on (an ability) and isn't
+    // hidden from the player (a spell mods cast by script)
+    bool CanBeCast(const RE::SpellItem* spell) {
+        if (!spell) {
+            return false;
+        }
+        const std::string_view name = FullName(spell);
+        if (name.empty() || name == "MantellaIsTalkingSpell") {
+            return false;
+        }
+        const auto* effect = spell->GetCostliestEffectItem();
+        const auto* mainEffect = effect ? effect->baseEffect : nullptr;
+        if (!mainEffect) {
+            return false;
+        }
+        if (mainEffect->data.castingType == RE::MagicSystem::CastingType::kConstantEffect) {
+            return false;
+        }
+        return !mainEffect->data.flags.all(RE::EffectSetting::EffectSettingData::Flag::kHideInUI);
+    }
+
+    void AddCastableSpell(const RE::SpellItem* spell, std::vector<std::string>& names, std::size_t& count) {
+        if (count >= names.size() || !CanBeCast(spell)) {
+            return;
+        }
+        const std::string name = FullName(spell);
+        if (std::find(names.begin(), names.begin() + count, name) != names.begin() + count) {
+            return;
+        }
+        names[count++] = name;
+    }
+}
+
+// The names people are shown with (Papyrus GetDisplayName), in the same order. "" for an empty place
+std::vector<std::string> GetDisplayNames(RE::StaticFunctionTag*, std::vector<RE::Actor*> actors) {
+    std::vector<std::string> names;
+    names.reserve(actors.size());
+    for (auto* actor : actors) {
+        const char* name = actor ? actor->GetDisplayFullName() : nullptr;
+        names.emplace_back(name ? name : "");
+    }
+    return names;
+}
+
+// Their form ids (Papyrus GetFormID), in the same order. 0 for an empty place
+std::vector<std::int32_t> GetFormIDs(RE::StaticFunctionTag*, std::vector<RE::Actor*> actors) {
+    std::vector<std::int32_t> ids;
+    ids.reserve(actors.size());
+    for (auto* actor : actors) {
+        ids.push_back(actor ? static_cast<std::int32_t>(actor->GetFormID()) : 0);
+    }
+    return ids;
+}
+
+// The spells the NPC can cast, as Mantella's MantellaEquipmentDescriber.GetSpellListFromActor lists them: the spells added to this NPC
+// first, then those of base (their Papyrus GetActorBase), up to maxCount, each name once. Always maxCount places, the ones left over
+// empty, so Papyrus can tell this from an older SKSE_HTTP.dll, whose missing function gives an empty list
+std::vector<std::string> GetCastableSpellNames(RE::StaticFunctionTag*, RE::Actor* actor, RE::TESNPC* base, std::int32_t maxCount) {
+    std::vector<std::string> names(static_cast<std::size_t>(std::clamp(maxCount, 1, 128)));
+    std::size_t count = 0;
+    if (actor) {
+        for (const auto* spell : actor->GetActorRuntimeData().addedSpells) {
+            AddCastableSpell(spell, names, count);
+        }
+    }
+    const auto* list = base ? base->actorEffects : nullptr;
+    if (list && list->spells) {
+        for (std::uint32_t i = 0; i < list->numSpells; ++i) {
+            AddCastableSpell(list->spells[i], names, count);
+        }
+    }
+    return names;
+}
+
+// The names of what the actor wears in each of slots (30 to 61, as Papyrus GetEquippedArmorInSlot), then of the weapon in their right
+// hand and in their left hand (GetEquippedWeapon). "" where there is nothing. Always slots + 2 places
+std::vector<std::string> GetEquippedNames(RE::StaticFunctionTag*, RE::Actor* actor, std::vector<std::int32_t> slots) {
+    std::vector<std::string> names(slots.size() + 2);
+    if (!actor) {
+        return names;
+    }
+    auto* changes = actor->GetInventoryChanges(true);
+    if (changes && changes->entryList) {
+        for (auto* entry : *changes->entryList) {
+            if (!entry || !entry->object || !entry->IsWorn()) {
+                continue;
+            }
+            const auto* armor = entry->object->As<RE::TESObjectARMO>();
+            if (!armor) {
+                continue;
+            }
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                const auto slot = slots[i];
+                if (slot < 30 || slot > 61 || !names[i].empty()) {
+                    continue;
+                }
+                const auto mask = static_cast<RE::BGSBipedObjectForm::BipedObjectSlot>(1u << (slot - 30));
+                if (armor->HasPartOf(mask)) {
+                    names[i] = FullName(armor);
+                }
+            }
+        }
+    }
+    for (const bool leftHand : { false, true }) {
+        const auto* weapon = actor->GetEquippedObject(leftHand);
+        if (weapon && weapon->Is(RE::FormType::Weapon)) {
+            names[slots.size() + (leftHand ? 1 : 0)] = FullName(weapon);
+        }
+    }
+    return names;
+}
+
+// Mantella's IsAGhost, for the voice effect: the game's ghost tags (ActorTypeGhost, Dawnguard's DLC1LD_Ghost) or the ghost glow (AbGhost,
+// the College's MGAbGhost). 2 if a ghost, 1 if not. An older SKSE_HTTP.dll without this function gives Papyrus 0
+std::int32_t GhostCheck(RE::StaticFunctionTag*, RE::Actor* actor) {
+    if (!actor) {
+        return 1;
+    }
+    static auto* ghostTag = RE::TESForm::LookupByID<RE::BGSKeyword>(0x000D205E);
+    static auto* dawnguardGhostTag = [] {
+        auto* handler = RE::TESDataHandler::GetSingleton();
+        return handler ? handler->LookupForm<RE::BGSKeyword>(0x0000A2B4, "Dawnguard.esm") : nullptr;
+    }();
+    static auto* ghostGlow = RE::TESForm::LookupByID<RE::EffectSetting>(0x0005030E);
+    static auto* collegeGhostGlow = RE::TESForm::LookupByID<RE::EffectSetting>(0x0006A156);
+    for (const auto* tag : { ghostTag, dawnguardGhostTag }) {
+        if (tag && actor->HasKeyword(tag)) {
+            return 2;
+        }
+    }
+    auto* target = actor->AsMagicTarget();
+    for (auto* glow : { ghostGlow, collegeGhostGlow }) {
+        if (glow && target && target->HasMagicEffect(glow)) {
+            return 2;
+        }
+    }
+    return 1;
+}
+
 // true: runs at once, without waiting for the next frame. Only for functions that touch no game state: the dictionaries
 // have their own lock, and the request goes out on its own thread. Every one of them waited a frame (~16 ms) before
 // this, and building one person's details takes ~30 of them
@@ -618,6 +767,11 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("HasNearbyActors", className, HasNearbyActors);
     vm->RegisterFunction("FindPeopleNearby", className, FindPeopleNearby);
     vm->RegisterFunction("HasFindPeopleNearby", className, HasFindPeopleNearby);
+    vm->RegisterFunction("GetDisplayNames", className, GetDisplayNames);
+    vm->RegisterFunction("GetFormIDs", className, GetFormIDs);
+    vm->RegisterFunction("GetCastableSpellNames", className, GetCastableSpellNames);
+    vm->RegisterFunction("GetEquippedNames", className, GetEquippedNames);
+    vm->RegisterFunction("GhostCheck", className, GhostCheck);
     return true;
 };
 
