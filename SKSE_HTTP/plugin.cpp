@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <algorithm>
 #include <mutex>
 #include <thread>
 #include <Shlobj.h>
@@ -413,10 +414,10 @@ void SetRaceDefaultVoiceType(RE::StaticFunctionTag*, RE::Actor* actor, RE::BGSVo
 bool hasKeyRelay(RE::StaticFunctionTag*, int object, std::string key) { return hasKey(object, key); };
 
 // The living actors within radius game units of center (0 for any distance), in the same interior or worldspace, the player
-// left out. Taken from the game's lists of actors around the player, so outdoors it also finds people in the neighbouring
-// cells, which a cell's own list of references doesn't hold. Used by Mantella in place of PapyrusUtil's ScanCellNPCs
-std::vector<RE::Actor*> GetNearbyActors(RE::StaticFunctionTag*, RE::TESObjectREFR* center, float radius) {
-    std::vector<RE::Actor*> result;
+// left out, each with their distance to center. Taken from the game's lists of actors around the player, so outdoors it also finds
+// people in the neighbouring cells, which a cell's own list of references doesn't hold
+std::vector<std::pair<RE::Actor*, float>> CollectNearbyActors(RE::TESObjectREFR* center, float radius) {
+    std::vector<std::pair<RE::Actor*, float>> result;
     auto* lists = RE::ProcessLists::GetSingleton();
     if (!center || !lists) {
         return result;
@@ -441,17 +442,136 @@ std::vector<RE::Actor*> GetNearbyActors(RE::StaticFunctionTag*, RE::TESObjectREF
             if (isInterior ? cell != centerCell : (cell->IsInteriorCell() || actor->GetWorldspace() != centerWorld)) {
                 continue;
             }
-            if (radius > 0.0f && actor->GetPosition().GetDistance(origin) > radius) {
+            const float distance = actor->GetPosition().GetDistance(origin);
+            if (radius > 0.0f && distance > radius) {
                 continue;
             }
-            result.push_back(actor);
+            result.emplace_back(actor, distance);
         }
+    }
+    return result;
+}
+
+// The living actors near center (CollectNearbyActors). Used by Mantella in place of PapyrusUtil's ScanCellNPCs
+std::vector<RE::Actor*> GetNearbyActors(RE::StaticFunctionTag*, RE::TESObjectREFR* center, float radius) {
+    std::vector<RE::Actor*> result;
+    for (const auto& [actor, distance] : CollectNearbyActors(center, radius)) {
+        result.push_back(actor);
     }
     return result;
 }
 
 // True: this SKSE_HTTP.dll has GetNearbyActors. An older one doesn't know this function, and Papyrus gets false
 bool HasNearbyActors(RE::StaticFunctionTag*) { return true; }
+
+namespace {
+    enum class Availability { kFree, kBusy, kUnavailable };
+
+    // ActorTypeNPC, the keyword people's races have. Creatures don't have it
+    RE::BGSKeyword* PeopleKeyword() {
+        static RE::BGSKeyword* keyword = [] {
+            auto* found = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeNPC");
+            return found ? found : RE::TESForm::LookupByID<RE::BGSKeyword>(0x00013794);
+        }();
+        return keyword;
+    }
+
+    // The NPC the player is talking to in the game's own dialogue
+    bool IsInDialogueWithPlayer(RE::Actor* actor) {
+        auto* topics = RE::MenuTopicManager::GetSingleton();
+        if (!topics) {
+            return false;
+        }
+        const auto speaker = topics->speaker.get();
+        return speaker && speaker.get() == actor;
+    }
+
+    // Mantella's MantellaActorChecks.UnavailableReason, in the same order: unavailable when disabled, dead, unconscious, bleeding out,
+    // hostile to the player, in a fight (unless allowInCombat) or asleep. Busy when in a scene or in the game's dialogue with the player:
+    // they are there and can hear, but can't talk in a Mantella conversation right now
+    Availability CheckAvailability(RE::Actor* actor, RE::Actor* player, bool allowInCombat) {
+        if (actor->IsDisabled() || actor->IsDead()) {
+            return Availability::kUnavailable;
+        }
+        const auto* state = actor->AsActorState();
+        if (state && (state->IsUnconscious() || state->IsBleedingOut())) {
+            return Availability::kUnavailable;
+        }
+        if (actor->IsHostileToActor(player)) {
+            return Availability::kUnavailable;
+        }
+        if (!allowInCombat && actor->IsInCombat()) {
+            return Availability::kUnavailable;
+        }
+        if (state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kIsSleeping) {
+            return Availability::kUnavailable;
+        }
+        if (actor->GetCurrentScene() || IsInDialogueWithPlayer(actor)) {
+            return Availability::kBusy;
+        }
+        return Availability::kFree;
+    }
+
+    // Mantella's MantellaActorChecks.IsActiveFollower: a vanilla-style follower who is not told to wait, or one recruited with
+    // Mantella's follow action (rank 1 in its Following faction)
+    bool IsActiveFollower(RE::Actor* actor, RE::TESFaction* following) {
+        if (actor->IsPlayerTeammate()) {
+            auto* values = actor->AsActorValueOwner();
+            if (!values || values->GetActorValue(RE::ActorValue::kWaitingForPlayer) == 0.0f) {
+                return true;
+            }
+        }
+        return following && actor->GetFactionRank(following, false) >= 1;
+    }
+}
+
+// Mantella's search for the people near the player who can join a conversation (MantellaShout.FindNearbyAndBusyWith), done here in one
+// call. In Papyrus each check on each person waited for the next frame, about 0.3 s a person, so a crowded tavern took seconds.
+// People only (ActorTypeNPC), within radius of center, nearest first, at most maxCount (1 to 30). Never someone in exclude (the people
+// in the conversation), a follower only with includeFollowers, and with requireLineOfSight only if they see the player or the player
+// sees them. With busy false: the people free to talk (CheckAvailability; allowInCombat counts people in a fight as free). With busy
+// true: the people who would be found but are busy, in a scene or in the game's dialogue with the player
+std::vector<RE::Actor*> FindPeopleNearby(RE::StaticFunctionTag*, RE::TESObjectREFR* center, float radius, bool allowInCombat, bool includeFollowers,
+                                         RE::TESFaction* following, bool requireLineOfSight, RE::BGSListForm* exclude, std::int32_t maxCount, bool busy) {
+    std::vector<RE::Actor*> result;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!center || !player) {
+        return result;
+    }
+    maxCount = std::clamp(maxCount, 1, 30);
+    auto* people = PeopleKeyword();
+    auto nearby = CollectNearbyActors(center, radius);
+    std::stable_sort(nearby.begin(), nearby.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    const auto wanted = busy ? Availability::kBusy : Availability::kFree;
+    for (const auto& [actor, distance] : nearby) {
+        if (static_cast<std::int32_t>(result.size()) >= maxCount) {
+            break;
+        }
+        if (people && !actor->HasKeyword(people)) {
+            continue;
+        }
+        if (CheckAvailability(actor, player, allowInCombat) != wanted) {
+            continue;
+        }
+        if (exclude && exclude->HasForm(actor)) {
+            continue;
+        }
+        if (!includeFollowers && IsActiveFollower(actor, following)) {
+            continue;
+        }
+        if (requireLineOfSight) {
+            bool unused = false;
+            if (!actor->HasLineOfSight(player, unused) && !player->HasLineOfSight(actor, unused)) {
+                continue;
+            }
+        }
+        result.push_back(actor);
+    }
+    return result;
+}
+
+// True: this SKSE_HTTP.dll has FindPeopleNearby. An older one doesn't know this function, and Papyrus gets false
+bool HasFindPeopleNearby(RE::StaticFunctionTag*) { return true; }
 
 
 bool Bind(RE::BSScript::IVirtualMachine* vm) {
@@ -493,6 +613,8 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
 
     vm->RegisterFunction("GetNearbyActors", className, GetNearbyActors);
     vm->RegisterFunction("HasNearbyActors", className, HasNearbyActors);
+    vm->RegisterFunction("FindPeopleNearby", className, FindPeopleNearby);
+    vm->RegisterFunction("HasFindPeopleNearby", className, HasFindPeopleNearby);
     return true;
 };
 
