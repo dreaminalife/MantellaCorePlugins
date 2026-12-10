@@ -574,34 +574,37 @@ std::vector<RE::Actor*> FindPeopleNearby(RE::StaticFunctionTag*, RE::TESObjectRE
 bool HasFindPeopleNearby(RE::StaticFunctionTag*) { return true; }
 
 
+// true: runs at once, without waiting for the next frame. Only for functions that touch no game state: the dictionaries
+// have their own lock, and the request goes out on its own thread. Every one of them waited a frame (~16 ms) before
+// this, and building one person's details takes ~30 of them
 bool Bind(RE::BSScript::IVirtualMachine* vm) {
     std::string className = "SKSE_HTTP";
-    vm->RegisterFunction("sendLocalhostHttpRequest", className, sendLocalhostHttpRequest);
+    vm->RegisterFunction("sendLocalhostHttpRequest", className, sendLocalhostHttpRequest, true);
 
-    vm->RegisterFunction("createDictionary", className, createDictionaryRelay);
-    vm->RegisterFunction("clearAllDictionaries", className, clearAllDictionaries);
+    vm->RegisterFunction("createDictionary", className, createDictionaryRelay, true);
+    vm->RegisterFunction("clearAllDictionaries", className, clearAllDictionaries, true);
 
-    vm->RegisterFunction("getString", className, getStringRelay);
-    vm->RegisterFunction("getInt", className, getIntRelay);
-    vm->RegisterFunction("getFloat", className, getFloatRelay);
-    vm->RegisterFunction("getBool", className, getBoolRelay);
-    vm->RegisterFunction("getNestedDictionary", className, getNestedDictionaryRelay);
-    vm->RegisterFunction("getStringArray", className, getStringArrayRelay);
-    vm->RegisterFunction("getIntArray", className, getIntArrayRelay);
-    vm->RegisterFunction("getFloatArray", className, getFloatArrayRelay);
-    vm->RegisterFunction("getBoolArray", className, getBoolArrayRelay);
-    vm->RegisterFunction("getNestedDictionariesArray", className, getNestedDictionariesArrayRelay);
+    vm->RegisterFunction("getString", className, getStringRelay, true);
+    vm->RegisterFunction("getInt", className, getIntRelay, true);
+    vm->RegisterFunction("getFloat", className, getFloatRelay, true);
+    vm->RegisterFunction("getBool", className, getBoolRelay, true);
+    vm->RegisterFunction("getNestedDictionary", className, getNestedDictionaryRelay, true);
+    vm->RegisterFunction("getStringArray", className, getStringArrayRelay, true);
+    vm->RegisterFunction("getIntArray", className, getIntArrayRelay, true);
+    vm->RegisterFunction("getFloatArray", className, getFloatArrayRelay, true);
+    vm->RegisterFunction("getBoolArray", className, getBoolArrayRelay, true);
+    vm->RegisterFunction("getNestedDictionariesArray", className, getNestedDictionariesArrayRelay, true);
 
-    vm->RegisterFunction("setString", className, setStringRelay);
-    vm->RegisterFunction("setInt", className, setIntRelay);
-    vm->RegisterFunction("setFloat", className, setFloatRelay);
-    vm->RegisterFunction("setBool", className, setBoolRelay);
-    vm->RegisterFunction("setNestedDictionary", className, setNestedDictionaryRelay);
-    vm->RegisterFunction("setStringArray", className, setStringArrayRelay);
-    vm->RegisterFunction("setIntArray", className, setIntArrayRelay);
-    vm->RegisterFunction("setFloatArray", className, setFloatArrayRelay);
-    vm->RegisterFunction("setBoolArray", className, setBoolArrayRelay);
-    vm->RegisterFunction("setNestedDictionariesArray", className, setNestedDictionariesArrayRelay);
+    vm->RegisterFunction("setString", className, setStringRelay, true);
+    vm->RegisterFunction("setInt", className, setIntRelay, true);
+    vm->RegisterFunction("setFloat", className, setFloatRelay, true);
+    vm->RegisterFunction("setBool", className, setBoolRelay, true);
+    vm->RegisterFunction("setNestedDictionary", className, setNestedDictionaryRelay, true);
+    vm->RegisterFunction("setStringArray", className, setStringArrayRelay, true);
+    vm->RegisterFunction("setIntArray", className, setIntArrayRelay, true);
+    vm->RegisterFunction("setFloatArray", className, setFloatArrayRelay, true);
+    vm->RegisterFunction("setBoolArray", className, setBoolArrayRelay, true);
+    vm->RegisterFunction("setNestedDictionariesArray", className, setNestedDictionariesArrayRelay, true);
     vm->RegisterFunction("TakeScreenShot", className, TakeScreenShot);
     vm->RegisterFunction("GetVoiceType", className, GetVoiceType);
     vm->RegisterFunction("SetVoiceType", className, SetVoiceType);
@@ -609,7 +612,7 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("GetRaceDefaultVoiceType", className, GetRaceDefaultVoiceType);
     vm->RegisterFunction("SetRaceDefaultVoiceType", className, SetRaceDefaultVoiceType);
 
-    vm->RegisterFunction("hasKey", className, hasKeyRelay);
+    vm->RegisterFunction("hasKey", className, hasKeyRelay, true);
 
     vm->RegisterFunction("GetNearbyActors", className, GetNearbyActors);
     vm->RegisterFunction("HasNearbyActors", className, HasNearbyActors);
