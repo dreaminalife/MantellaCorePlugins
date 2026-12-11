@@ -184,16 +184,25 @@ void sendLocalhostHttpRequest(RE::StaticFunctionTag*, int typedDictionaryHandle,
         json newJson = getJsonFromHandle(typedDictionaryHandle);
         auto start_send = std::chrono::steady_clock::now();
         std::string textToSend = newJson.dump();
-        std::string url = "http://localhost:" + std::to_string(port) + "/" + route;
+        const std::string address = ":" + std::to_string(port) + "/" + route;
         // Each request on its own thread, so one waiting for a slow reply never holds up the ones sent after it, like the end of
         // the conversation. Not cpr::PostCallback: after the first requests, cpr's thread pool miscounts its idle threads and stops
         // adding any, so every request waited for the one before
-        std::thread([url, timeout, textToSend]() {
+        std::thread([address, timeout, textToSend]() {
             try {
-                cpr::Response response = cpr::Post(cpr::Url{url}, cpr::ConnectTimeout{timeout},
-                                                   cpr::Authentication{"user", "pass", cpr::AuthMode::BASIC},
-                                                   cpr::Header{{"Content-Type", "application/json"}},
-                                                   cpr::Header{{"accept", "application/json"}}, cpr::Body{textToSend});
+                const auto post = [&](const char* host) {
+                    return cpr::Post(cpr::Url{"http://" + std::string(host) + address}, cpr::ConnectTimeout{timeout},
+                                     cpr::Authentication{"user", "pass", cpr::AuthMode::BASIC},
+                                     cpr::Header{{"Content-Type", "application/json"}},
+                                     cpr::Header{{"accept", "application/json"}}, cpr::Body{textToSend});
+                };
+                // 127.0.0.1, not "localhost": Windows gives "localhost" the IPv6 address first, where Mantella doesn't listen, and the
+                // connection only went on to 127.0.0.1 after 0.2 s, on every request. "localhost" is still tried, but only if nothing could
+                // be reached at 127.0.0.1, so a request that reached Mantella is never sent twice
+                cpr::Response response = post("127.0.0.1");
+                if (response.error.code == cpr::ErrorCode::COULDNT_CONNECT) {
+                    response = post("localhost");
+                }
                 postCallbackMethod(response);
             } catch (...) {
             }
@@ -990,9 +999,15 @@ std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::v
     }
     if (has(kVoiceType)) {
         // Read straight from the person's base, as leveled people's base already holds what their template gave. Not through
-        // GetObjectVoiceType: on 1.6.640 that call gave back the base's own address plus one instead of a voice type, which crashed the game
+        // GetObjectVoiceType: on 1.6.640 that call gave back the base's own address plus one instead of a voice type, which crashed the game.
+        // Someone whose base has none, like the player, speaks with their race's voice for their sex, and Papyrus's GetVoiceType gives that
         const auto* npc = actor->GetActorBase();
-        putString(keys[kVoiceType], PapyrusFormText("VoiceType", npc ? npc->voiceType : nullptr));
+        const RE::BGSVoiceType* voice = npc ? npc->voiceType : nullptr;
+        if (!voice && npc) {
+            const auto* race = actor->GetRace();
+            voice = race ? race->defaultVoiceTypes[npc->IsFemale() ? 1 : 0] : nullptr;
+        }
+        putString(keys[kVoiceType], PapyrusFormText("VoiceType", voice));
     }
     if (has(kIsEnemy)) {
         const auto target = actor->GetActorRuntimeData().currentCombatTarget.get();
