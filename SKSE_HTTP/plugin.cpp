@@ -725,6 +725,17 @@ std::int32_t GhostCheck(RE::StaticFunctionTag*, RE::Actor* actor) {
 
 // The number Mantella gives people of the same name in a conversation (MantellaConversation.AddActors): how many people in list are
 // shown with the same name as actor, actor included. At least 1, so Papyrus can tell this from an older SKSE_HTTP.dll, which gives 0
+namespace {
+    // Papyrus compares strings without minding upper and lower case ("Whiterun Guard" == "whiterun guard")
+    bool SameText(std::string_view a, std::string_view b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+            return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+        });
+    }
+
+    std::string_view NameOf(const char* name) { return name ? name : ""; }
+}
+
 std::int32_t CountSameName(RE::StaticFunctionTag*, RE::BGSListForm* list, RE::Actor* actor) {
     if (!list || !actor) {
         return 1;
@@ -735,8 +746,7 @@ std::int32_t CountSameName(RE::StaticFunctionTag*, RE::BGSListForm* list, RE::Ac
     list->ForEachForm([&](RE::TESForm* form) {
         auto* other = form ? form->As<RE::Actor>() : nullptr;
         if (other) {
-            const char* otherName = other->GetDisplayFullName();
-            if (name == (otherName ? otherName : "")) {
+            if (SameText(name, NameOf(other->GetDisplayFullName()))) {
                 ++count;
             }
         }
@@ -794,6 +804,81 @@ std::vector<std::int32_t> CheckCanJoin(RE::StaticFunctionTag*, std::vector<RE::A
     return result;
 }
 
+// Mantella's MantellaConversation.buildActorSetting and buildNearbySetting, the values that are plain reads, in one call: each was a call
+// from Papyrus that waited for the next frame, about 0.2 s a person in all. Written straight into the dictionary handle, under the keys
+// Papyrus gives, in this order (an empty key is left out): base ID, reference ID, name (with the same-name number), is the player, sex,
+// is a ghost, one of a kind, has a name of their own, the name of the people built like them, the plugin and local ID of their base (for
+// MantellaVoiceClips), in combat. base and builtFrom are Papyrus's GetActorBase and GetLeveledActorBase, which decide whose bio is found.
+// For the player, one of a kind, own name and the plugin are left out, as in Papyrus. 1 when done; 0, as from an older SKSE_HTTP.dll,
+// when nothing was written, and Papyrus asks for each value itself
+std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::vector<std::string> keys, RE::Actor* actor, RE::TESNPC* base,
+                             RE::TESNPC* builtFrom, RE::TESFaction* participants) {
+    enum Key { kBaseID, kRefID, kName, kIsPlayer, kGender, kIsGhost, kIsUnique, kHasOwnName, kCrowdName, kPlugin, kLocalID, kInCombat, kCount };
+    if (!actor || !handle || keys.size() != kCount) {
+        return 0;
+    }
+    for (auto& key : keys) {
+        toLowerCase(&key); // As setInt, setString and setBool from Papyrus store them
+    }
+    // As setString from Papyrus: a string that isn't valid UTF-8 isn't stored
+    const auto putString = [&](const std::string& key, std::string value) {
+        if (test_utf8(value)) {
+            setString(handle, key, value);
+        }
+    };
+    std::lock_guard<std::recursive_mutex> lock(SKSE_HTTP_TypedDictionary::dictionariesMutex);
+    const auto has = [&](Key key) { return !keys[key].empty(); };
+    const bool isPlayer = actor->IsPlayerRef();
+    if (has(kBaseID)) {
+        setInt(handle, keys[kBaseID], base ? static_cast<std::int32_t>(base->GetFormID()) : 0);
+    }
+    if (has(kRefID)) {
+        setInt(handle, keys[kRefID], static_cast<std::int32_t>(actor->GetFormID()));
+    }
+    const std::string shownName(NameOf(actor->GetDisplayFullName()));
+    if (has(kName)) {
+        const auto rank = participants ? actor->GetFactionRank(participants, isPlayer) : 0;
+        putString(keys[kName], rank > 0 ? shownName + " " + std::to_string(rank) : shownName);
+    }
+    if (has(kIsPlayer)) {
+        setBool(handle, keys[kIsPlayer], isPlayer);
+    }
+    if (has(kGender)) {
+        setInt(handle, keys[kGender], builtFrom && builtFrom->IsFemale() ? 1 : 0);
+    }
+    if (has(kIsGhost)) {
+        setBool(handle, keys[kIsGhost], GhostCheck(nullptr, actor) == 2);
+    }
+    if (!isPlayer) {
+        if (has(kIsUnique)) {
+            setBool(handle, keys[kIsUnique], base && base->IsUnique());
+        }
+        if (has(kHasOwnName)) {
+            // A name a mod or quest gave this one person: it differs from both the name the game built for them and their base's name
+            const std::string_view crowdName = builtFrom ? NameOf(builtFrom->GetName()) : std::string_view();
+            const std::string_view baseName = base ? NameOf(base->GetName()) : std::string_view();
+            const bool hasOwnName = !shownName.empty() && builtFrom && !SameText(shownName, crowdName) && !SameText(shownName, baseName);
+            setBool(handle, keys[kHasOwnName], hasOwnName);
+            if (hasOwnName && has(kCrowdName)) {
+                putString(keys[kCrowdName], std::string(crowdName));
+            }
+        }
+        if (has(kPlugin)) {
+            // As MantellaVoiceClips' GetSourcePlugin and GetLocalFormID
+            const auto* file = base ? base->GetFile(0) : nullptr;
+            putString(keys[kPlugin], std::string(file ? file->GetFilename() : std::string_view()));
+        }
+        if (has(kLocalID)) {
+            const auto id = base ? base->GetFormID() : 0;
+            setInt(handle, keys[kLocalID], static_cast<std::int32_t>((id >> 24) == 0xFE ? (id & 0xFFF) : (id & 0xFFFFFF)));
+        }
+    }
+    if (has(kInCombat)) {
+        setBool(handle, keys[kInCombat], actor->IsInCombat());
+    }
+    return 1;
+}
+
 // true: runs at once, without waiting for the next frame. Only for functions that touch no game state: the dictionaries
 // have their own lock, and the request goes out on its own thread. Every one of them waited a frame (~16 ms) before
 // this, and building one person's details takes ~30 of them
@@ -845,6 +930,7 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("GhostCheck", className, GhostCheck);
     vm->RegisterFunction("CountSameName", className, CountSameName);
     vm->RegisterFunction("CheckCanJoin", className, CheckCanJoin);
+    vm->RegisterFunction("FillActorBasics", className, FillActorBasics);
     return true;
 };
 
