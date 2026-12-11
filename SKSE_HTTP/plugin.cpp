@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <Shlobj.h>
@@ -486,30 +487,60 @@ namespace {
         return speaker && speaker.get() == actor;
     }
 
-    // Mantella's MantellaActorChecks.UnavailableReason, in the same order: unavailable when disabled, dead, unconscious, bleeding out,
-    // hostile to the player, in a fight (unless allowInCombat) or asleep. Busy when in a scene or in the game's dialogue with the player:
-    // they are there and can hear, but can't talk in a Mantella conversation right now
-    Availability CheckAvailability(RE::Actor* actor, RE::Actor* player, bool allowInCombat) {
-        if (actor->IsDisabled() || actor->IsDead()) {
-            return Availability::kUnavailable;
+    // Why someone can't talk right now, the numbers GetUnavailableReasons gives Papyrus, which turns them into
+    // MantellaActorChecks.UnavailableReason's words
+    enum class Reason : std::int32_t {
+        kFree = 1, kGone = 2, kPlayer = 3, kDisabled = 4, kDead = 5, kUnconscious = 6, kBleedingOut = 7, kHostile = 8, kInCombat = 9,
+        kAsleep = 10, kInScene = 11, kInDialogue = 12
+    };
+
+    // Mantella's MantellaActorChecks.UnavailableReason, in the same order, stopping at the first that fails: disabled, dead, unconscious,
+    // bleeding out, hostile to the player, in a fight (unless allowInCombat), asleep, in a scene, in the game's dialogue with the player.
+    // Whether actor is there at all, or is the player, is the caller's
+    Reason WhyUnavailable(RE::Actor* actor, RE::Actor* player, bool allowInCombat) {
+        if (actor->IsDisabled()) {
+            return Reason::kDisabled;
+        }
+        if (actor->IsDead()) {
+            return Reason::kDead;
         }
         const auto* state = actor->AsActorState();
-        if (state && (state->IsUnconscious() || state->IsBleedingOut())) {
-            return Availability::kUnavailable;
+        if (state && state->IsUnconscious()) {
+            return Reason::kUnconscious;
+        }
+        if (state && state->IsBleedingOut()) {
+            return Reason::kBleedingOut;
         }
         if (actor->IsHostileToActor(player)) {
-            return Availability::kUnavailable;
+            return Reason::kHostile;
         }
         if (!allowInCombat && actor->IsInCombat()) {
-            return Availability::kUnavailable;
+            return Reason::kInCombat;
         }
         if (state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kIsSleeping) {
-            return Availability::kUnavailable;
+            return Reason::kAsleep;
         }
-        if (actor->GetCurrentScene() || IsInDialogueWithPlayer(actor)) {
-            return Availability::kBusy;
+        if (actor->GetCurrentScene()) {
+            return Reason::kInScene;
         }
-        return Availability::kFree;
+        if (IsInDialogueWithPlayer(actor)) {
+            return Reason::kInDialogue;
+        }
+        return Reason::kFree;
+    }
+
+    // Free to talk; busy when in a scene or in the game's dialogue with the player: they are there and can hear, but can't talk in a
+    // Mantella conversation right now; otherwise unavailable (WhyUnavailable)
+    Availability CheckAvailability(RE::Actor* actor, RE::Actor* player, bool allowInCombat) {
+        switch (WhyUnavailable(actor, player, allowInCombat)) {
+            case Reason::kFree:
+                return Availability::kFree;
+            case Reason::kInScene:
+            case Reason::kInDialogue:
+                return Availability::kBusy;
+            default:
+                return Availability::kUnavailable;
+        }
     }
 
     // Mantella's MantellaActorChecks.IsActiveFollower: a vanilla-style follower who is not told to wait, or one recruited with
@@ -804,6 +835,53 @@ std::vector<std::int32_t> CheckCanJoin(RE::StaticFunctionTag*, std::vector<RE::A
     return result;
 }
 
+// Mantella's MantellaActorChecks.UnavailableReason for each of people, in one call: in Papyrus its checks took a frame each, about 10
+// frames a person. In the same order, a number for each (Reason): 1 free to talk, 2 gone (an empty place), 3 the player, 4 disabled,
+// 5 dead, 6 unconscious, 7 bleeding out, 8 hostile to the player, 9 in a fight (only without allowInCombat), 10 asleep, 11 in a scene,
+// 12 in the game's dialogue with the player. As many as people, so an empty list means an older SKSE_HTTP.dll
+std::vector<std::int32_t> GetUnavailableReasons(RE::StaticFunctionTag*, std::vector<RE::Actor*> people, bool allowInCombat) {
+    std::vector<std::int32_t> result;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player) {
+        return result;
+    }
+    result.reserve(people.size());
+    for (auto* actor : people) {
+        Reason reason = Reason::kGone;
+        if (actor && actor->IsPlayerRef()) {
+            reason = Reason::kPlayer;
+        } else if (actor) {
+            reason = WhyUnavailable(actor, player, allowInCombat);
+        }
+        result.push_back(static_cast<std::int32_t>(reason));
+    }
+    return result;
+}
+
+// Papyrus's GetDistance from `from` to each of people, in game units, in the same order, in one call: each was a frame in Papyrus.
+// The largest float for an empty place, and for someone in another interior or worldspace, whose position can't be compared, so they
+// sort last. As many as people, so an empty list means an older SKSE_HTTP.dll (or no `from`)
+std::vector<float> GetDistancesTo(RE::StaticFunctionTag*, RE::TESObjectREFR* from, std::vector<RE::Actor*> people) {
+    std::vector<float> result;
+    if (!from) {
+        return result;
+    }
+    const auto origin = from->GetPosition();
+    const auto* fromCell = from->GetParentCell();
+    const bool isInterior = fromCell && fromCell->IsInteriorCell();
+    const auto* fromWorld = from->GetWorldspace();
+    result.reserve(people.size());
+    for (auto* actor : people) {
+        float distance = (std::numeric_limits<float>::max)(); // In brackets: windows.h may define a max macro
+        const auto* cell = actor ? actor->GetParentCell() : nullptr;
+        if (cell && (isInterior ? cell == fromCell : (!cell->IsInteriorCell() && actor->GetWorldspace() == fromWorld))) {
+            distance = actor->GetPosition().GetDistance(origin);
+        }
+        result.push_back(distance);
+    }
+    return result;
+}
+
 // Mantella's MantellaConversation.buildActorSetting and buildNearbySetting, the values that are plain reads, in one call: each was a call
 // from Papyrus that waited for the next frame, about 0.2 s a person in all. Written straight into the dictionary handle, under the keys
 // Papyrus gives, in this order (an empty key is left out): base ID, reference ID, name (with the same-name number), is the player, sex,
@@ -1025,6 +1103,8 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("SetInCombatFlags", className, SetInCombatFlags);
     vm->RegisterFunction("FillNearbyForActions", className, FillNearbyForActions);
     vm->RegisterFunction("FillWeatherAndHour", className, FillWeatherAndHour);
+    vm->RegisterFunction("GetUnavailableReasons", className, GetUnavailableReasons);
+    vm->RegisterFunction("GetDistancesTo", className, GetDistancesTo);
     return true;
 };
 
