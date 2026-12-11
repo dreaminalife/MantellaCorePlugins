@@ -723,6 +723,77 @@ std::int32_t GhostCheck(RE::StaticFunctionTag*, RE::Actor* actor) {
     return 1;
 }
 
+// The number Mantella gives people of the same name in a conversation (MantellaConversation.AddActors): how many people in list are
+// shown with the same name as actor, actor included. At least 1, so Papyrus can tell this from an older SKSE_HTTP.dll, which gives 0
+std::int32_t CountSameName(RE::StaticFunctionTag*, RE::BGSListForm* list, RE::Actor* actor) {
+    if (!list || !actor) {
+        return 1;
+    }
+    const char* own = actor->GetDisplayFullName();
+    const std::string_view name = own ? own : "";
+    std::int32_t count = 0;
+    list->ForEachForm([&](RE::TESForm* form) {
+        auto* other = form ? form->As<RE::Actor>() : nullptr;
+        if (other) {
+            const char* otherName = other->GetDisplayFullName();
+            if (name == (otherName ? otherName : "")) {
+                ++count;
+            }
+        }
+        return RE::BSContainer::ForEachResult::kContinue;
+    });
+    return std::max<std::int32_t>(count, 1);
+}
+
+// Mantella's MantellaShout.WhyCantJoinWith for the people the Game Master picked, in one call: 1 for each who can join, 2 for each who
+// can't. The checks of FindPeopleNearby, measured from the player: free to talk (CheckAvailability), not in exclude (the people in the
+// conversation), a follower only with includeFollowers, within radius game units and, with requireLineOfSight, in sight. Papyrus works out
+// why only for those who can't. As many as people, so an empty list means an older SKSE_HTTP.dll
+std::vector<std::int32_t> CheckCanJoin(RE::StaticFunctionTag*, std::vector<RE::Actor*> people, float radius, bool allowInCombat, bool includeFollowers,
+                                       RE::TESFaction* following, bool requireLineOfSight, RE::BGSListForm* exclude) {
+    constexpr std::int32_t canJoin = 1;
+    constexpr std::int32_t cant = 2;
+    std::vector<std::int32_t> result(people.size(), cant);
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player) {
+        return result;
+    }
+    const auto* playerCell = player->GetParentCell();
+    const bool isInterior = playerCell && playerCell->IsInteriorCell();
+    const auto* playerWorld = player->GetWorldspace();
+    for (std::size_t i = 0; i < people.size(); ++i) {
+        auto* actor = people[i];
+        if (!actor || actor->IsPlayerRef()) {
+            continue;
+        }
+        if (CheckAvailability(actor, player, allowInCombat) != Availability::kFree) {
+            continue;
+        }
+        if (exclude && exclude->HasForm(actor)) {
+            continue;
+        }
+        if (!includeFollowers && IsActiveFollower(actor, following)) {
+            continue;
+        }
+        // Positions are only comparable within one interior or one worldspace
+        const auto* cell = actor->GetParentCell();
+        if (!cell || (isInterior ? cell != playerCell : (cell->IsInteriorCell() || actor->GetWorldspace() != playerWorld))) {
+            continue;
+        }
+        if (actor->GetPosition().GetDistance(player->GetPosition()) > radius) {
+            continue;
+        }
+        if (requireLineOfSight) {
+            bool unused = false;
+            if (!actor->HasLineOfSight(player, unused) && !player->HasLineOfSight(actor, unused)) {
+                continue;
+            }
+        }
+        result[i] = canJoin;
+    }
+    return result;
+}
+
 // true: runs at once, without waiting for the next frame. Only for functions that touch no game state: the dictionaries
 // have their own lock, and the request goes out on its own thread. Every one of them waited a frame (~16 ms) before
 // this, and building one person's details takes ~30 of them
@@ -772,6 +843,8 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("GetCastableSpellNames", className, GetCastableSpellNames);
     vm->RegisterFunction("GetEquippedNames", className, GetEquippedNames);
     vm->RegisterFunction("GhostCheck", className, GhostCheck);
+    vm->RegisterFunction("CountSameName", className, CountSameName);
+    vm->RegisterFunction("CheckCanJoin", className, CheckCanJoin);
     return true;
 };
 
