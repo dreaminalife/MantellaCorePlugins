@@ -423,9 +423,17 @@ void SetRaceDefaultVoiceType(RE::StaticFunctionTag*, RE::Actor* actor, RE::BGSVo
 //  Returns true, if the container has @key: value pair
 bool hasKeyRelay(RE::StaticFunctionTag*, int object, std::string key) { return hasKey(object, key); };
 
+namespace {
+    // Whether someone's body is loaded, read from their loaded data rather than through the game's own Get3D: no call into the game
+    bool HasBody(const RE::TESObjectREFR* ref) {
+        return ref->loadedData && ref->loadedData->data3D;
+    }
+}
+
 // The living actors within radius game units of center (0 for any distance), in the same interior or worldspace, the player
 // left out, each with their distance to center. Taken from the game's lists of actors around the player, so outdoors it also finds
-// people in the neighbouring cells, which a cell's own list of references doesn't hold
+// people in the neighbouring cells, which a cell's own list of references doesn't hold. Only people whose body is loaded: the game's
+// lists can hold someone of the same cell whose body isn't loaded, who isn't there to be seen and whose lines end at once without a sound
 std::vector<std::pair<RE::Actor*, float>> CollectNearbyActors(RE::TESObjectREFR* center, float radius) {
     std::vector<std::pair<RE::Actor*, float>> result;
     auto* lists = RE::ProcessLists::GetSingleton();
@@ -441,7 +449,7 @@ std::vector<std::pair<RE::Actor*, float>> CollectNearbyActors(RE::TESObjectREFR*
         for (auto& handle : *handles) {
             const auto actorPtr = handle.get();
             auto* actor = actorPtr.get();
-            if (!actor || actor == center || actor->IsPlayerRef() || actor->IsDead()) {
+            if (!actor || actor == center || actor->IsPlayerRef() || actor->IsDead() || !HasBody(actor)) {
                 continue;
             }
             // Positions are only comparable within one interior or one worldspace
@@ -562,11 +570,6 @@ namespace {
             }
         }
         return following && actor->GetFactionRank(following, false) >= 1;
-    }
-
-    // Whether someone's body is loaded, read from their loaded data rather than through the game's own Get3D: no call into the game
-    bool HasBody(const RE::TESObjectREFR* ref) {
-        return ref->loadedData && ref->loadedData->data3D;
     }
 
     // Whether actor sees the player or the player sees them. Someone whose body isn't loaded yet can't be seen, and isn't asked: the
