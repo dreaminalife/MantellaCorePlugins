@@ -826,7 +826,7 @@ std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::v
             setString(handle, key, value);
         }
     };
-    std::lock_guard<std::recursive_mutex> lock(SKSE_HTTP_TypedDictionary::dictionariesMutex);
+    // Each write locks the dictionaries itself, and skips a handle that doesn't exist, as from Papyrus
     const auto has = [&](Key key) { return !keys[key].empty(); };
     const bool isPlayer = actor->IsPlayerRef();
     if (has(kBaseID)) {
