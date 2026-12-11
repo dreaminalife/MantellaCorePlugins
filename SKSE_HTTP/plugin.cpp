@@ -1019,6 +1019,65 @@ std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::v
     return 2;
 }
 
+// Mantella's MantellaConversation.buildActorSetting for several people in one call, the part of it that reads the game: from Papyrus each
+// person was about five calls, each waiting for the next frame, about 0.15 s a person. For each person a new dictionary with the plain
+// values (FillActorBasics, with all 16 basicsKeys) and, under equipmentKeys[7], a dictionary of what they wear and hold (GetEquippedNames:
+// armorSlots under equipmentKeys[0] to [4], the right and the left hand under [5] and [6], each only where its tracking option is on and
+// something is there) and, for anyone but the player, the spells they can cast under equipmentKeys[8] (GetCastableSpellNames, spellCap
+// places), as MantellaEquipmentDescriber.AddEquipmentDescription writes them. tracking: the 7 options for NPCs, then the 7 for the player.
+// Their base is the one the reference was placed with, which Papyrus's GetActorBase and GetLeveledActorBase both give for someone who isn't
+// leveled. Someone leveled (made from a leveled list, ExtraLeveledCreature), whose two bases differ, gets 0, as does an empty place: Papyrus
+// builds them itself. Papyrus adds the custom values and checks the first people each session against the game's own answers.
+// As many as people; an empty list means an older SKSE_HTTP.dll
+std::vector<std::int32_t> BuildActorsDetails(RE::StaticFunctionTag*, std::vector<RE::Actor*> people, std::vector<std::string> basicsKeys,
+                                             RE::TESFaction* participants, std::vector<std::int32_t> armorSlots,
+                                             std::vector<std::string> equipmentKeys, std::vector<bool> tracking, std::int32_t spellCap) {
+    std::vector<std::int32_t> handles(people.size(), 0);
+    if (basicsKeys.size() != 16 || armorSlots.size() != 5 || equipmentKeys.size() != 9 || tracking.size() != 14) {
+        return handles; // Each is built by Papyrus
+    }
+    for (auto& key : equipmentKeys) {
+        toLowerCase(&key); // As setString, setStringArray and setNestedDictionary from Papyrus store them
+    }
+    for (std::size_t i = 0; i < people.size(); ++i) {
+        auto* actor = people[i];
+        if (!actor || actor->extraList.GetByType<RE::ExtraLeveledCreature>()) {
+            continue;
+        }
+        auto* base = actor->GetActorBase();
+        if (!base) {
+            continue;
+        }
+        const int handle = createDictionary();
+        if (FillActorBasics(nullptr, handle, basicsKeys, actor, base, base, participants) != 2) {
+            continue;
+        }
+        const bool isPlayer = actor->IsPlayerRef();
+        const std::size_t options = isPlayer ? 7 : 0;
+        const int equipment = createDictionary();
+        const auto worn = GetEquippedNames(nullptr, actor, armorSlots);
+        for (std::size_t slot = 0; slot < 7 && slot < worn.size(); ++slot) {
+            // As setString from Papyrus: a string that isn't valid UTF-8 isn't stored
+            if (tracking[options + slot] && !worn[slot].empty() && test_utf8(worn[slot])) {
+                setString(equipment, equipmentKeys[slot], worn[slot]);
+            }
+        }
+        if (!isPlayer) {
+            // As setStringArray from Papyrus: every place, the empty ones too, but a name that isn't valid UTF-8
+            std::vector<std::string> spells;
+            for (const auto& name : GetCastableSpellNames(nullptr, actor, base, spellCap)) {
+                if (test_utf8(name)) {
+                    spells.push_back(name);
+                }
+            }
+            setStringArray(equipment, equipmentKeys[8], spells);
+        }
+        setNestedDictionary(handle, equipmentKeys[7], equipment);
+        handles[i] = handle;
+    }
+    return handles;
+}
+
 // Mantella's MantellaConversation.UpdateNpcsInConversationArray in one call: whether each person in the conversation is in a fight, written
 // under key into their actor settings (handles[i] is people[i]'s). From Papyrus it was three calls a person, each waiting for the next
 // frame. 1 when done; 0, as from an older SKSE_HTTP.dll, and Papyrus asks for each itself
@@ -1162,6 +1221,7 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("CountSameName", className, CountSameName);
     vm->RegisterFunction("CheckCanJoin", className, CheckCanJoin);
     vm->RegisterFunction("FillActorBasics", className, FillActorBasics);
+    vm->RegisterFunction("BuildActorsDetails", className, BuildActorsDetails);
     vm->RegisterFunction("SetInCombatFlags", className, SetInCombatFlags);
     vm->RegisterFunction("FillNearbyForActions", className, FillNearbyForActions);
     vm->RegisterFunction("FillWeatherAndHour", className, FillWeatherAndHour);
