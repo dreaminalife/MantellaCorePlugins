@@ -882,17 +882,30 @@ std::vector<float> GetDistancesTo(RE::StaticFunctionTag*, RE::TESObjectREFR* fro
     return result;
 }
 
+// A form as Papyrus turns it into text: "[Race <NordRace (00013746)>]", with the editor ID the game keeps for races and voice types,
+// and "None" for none
+std::string PapyrusFormText(std::string_view typeName, const RE::TESForm* form) {
+    if (!form) {
+        return "None";
+    }
+    const char* editorID = form->GetFormEditorID();
+    return std::format("[{} <{} ({:08X})>]", typeName, editorID ? editorID : "", form->GetFormID());
+}
+
 // Mantella's MantellaConversation.buildActorSetting and buildNearbySetting, the values that are plain reads, in one call: each was a call
 // from Papyrus that waited for the next frame, about 0.2 s a person in all. Written straight into the dictionary handle, under the keys
 // Papyrus gives, in this order (an empty key is left out): base ID, reference ID, name (with the same-name number), is the player, sex,
 // is a ghost, one of a kind, has a name of their own, the name of the people built like them, the plugin and local ID of their base (for
 // MantellaVoiceClips), in combat. base and builtFrom are Papyrus's GetActorBase and GetLeveledActorBase, which decide whose bio is found.
-// For the player, one of a kind, own name and the plugin are left out, as in Papyrus. 1 when done; 0, as from an older SKSE_HTTP.dll,
-// when nothing was written, and Papyrus asks for each value itself
+// For the player, one of a kind, own name and the plugin are left out, as in Papyrus. With 16 keys, also the race, the relationship rank
+// with the player, the voice type and whether they fight the player, each another frame in Papyrus: the race and the voice type as Papyrus
+// writes a form as text ("[Race <NordRace (00013746)>]"). 2 when those were written too, 1 when only the first 12 were; 0, as from an older
+// SKSE_HTTP.dll, when nothing was written, and Papyrus asks for each value itself. An older SKSE_HTTP.dll takes only 12 keys
 std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::vector<std::string> keys, RE::Actor* actor, RE::TESNPC* base,
                              RE::TESNPC* builtFrom, RE::TESFaction* participants) {
-    enum Key { kBaseID, kRefID, kName, kIsPlayer, kGender, kIsGhost, kIsUnique, kHasOwnName, kCrowdName, kPlugin, kLocalID, kInCombat, kCount };
-    if (!actor || !handle || keys.size() != kCount) {
+    enum Key { kBaseID, kRefID, kName, kIsPlayer, kGender, kIsGhost, kIsUnique, kHasOwnName, kCrowdName, kPlugin, kLocalID, kInCombat, kCount,
+               kRace = kCount, kRelationshipRank, kVoiceType, kIsEnemy, kCountWithExtras };
+    if (!actor || !handle || (keys.size() != kCount && keys.size() != kCountWithExtras)) {
         return 0;
     }
     for (auto& key : keys) {
@@ -954,7 +967,27 @@ std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::v
     if (has(kInCombat)) {
         setBool(handle, keys[kInCombat], actor->IsInCombat());
     }
-    return 1;
+    if (keys.size() != kCountWithExtras) {
+        return 1;
+    }
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (has(kRace)) {
+        putString(keys[kRace], PapyrusFormText("Race", actor->GetRace()));
+    }
+    if (has(kRelationshipRank)) {
+        // As Papyrus's GetRelationshipRank: 4 for lovers down to -4 for archnemeses, 0 for acquaintances or no relationship
+        const auto* relationship = base && player ? RE::BGSRelationship::GetRelationship(base, player->GetActorBase()) : nullptr;
+        setInt(handle, keys[kRelationshipRank], relationship ? 4 - static_cast<std::int32_t>(relationship->level.underlying()) : 0);
+    }
+    if (has(kVoiceType)) {
+        const auto* object = actor->GetBaseObject();
+        putString(keys[kVoiceType], PapyrusFormText("VoiceType", object ? object->GetObjectVoiceType() : nullptr));
+    }
+    if (has(kIsEnemy)) {
+        const auto target = actor->GetActorRuntimeData().currentCombatTarget.get();
+        setBool(handle, keys[kIsEnemy], player && target && target.get() == player);
+    }
+    return 2;
 }
 
 // Mantella's MantellaConversation.UpdateNpcsInConversationArray in one call: whether each person in the conversation is in a fight, written
