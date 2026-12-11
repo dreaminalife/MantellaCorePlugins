@@ -554,6 +554,21 @@ namespace {
         }
         return following && actor->GetFactionRank(following, false) >= 1;
     }
+
+    // Whether someone's body is loaded, read from their loaded data rather than through the game's own Get3D: no call into the game
+    bool HasBody(const RE::TESObjectREFR* ref) {
+        return ref->loadedData && ref->loadedData->data3D;
+    }
+
+    // Whether actor sees the player or the player sees them. Someone whose body isn't loaded yet can't be seen, and isn't asked: the
+    // game's line of sight check works on the body
+    bool InSight(RE::Actor* actor, RE::PlayerCharacter* player) {
+        if (!HasBody(actor) || !HasBody(player)) {
+            return false;
+        }
+        bool unused = false;
+        return actor->HasLineOfSight(player, unused) || player->HasLineOfSight(actor, unused);
+    }
 }
 
 // Mantella's search for the people near the player who can join a conversation (MantellaShout.FindNearbyAndBusyWith), done here in one
@@ -590,11 +605,8 @@ std::vector<RE::Actor*> FindPeopleNearby(RE::StaticFunctionTag*, RE::TESObjectRE
         if (!includeFollowers && IsActiveFollower(actor, following)) {
             continue;
         }
-        if (requireLineOfSight) {
-            bool unused = false;
-            if (!actor->HasLineOfSight(player, unused) && !player->HasLineOfSight(actor, unused)) {
-                continue;
-            }
+        if (requireLineOfSight && !InSight(actor, player)) {
+            continue;
         }
         result.push_back(actor);
     }
@@ -824,11 +836,8 @@ std::vector<std::int32_t> CheckCanJoin(RE::StaticFunctionTag*, std::vector<RE::A
         if (actor->GetPosition().GetDistance(player->GetPosition()) > radius) {
             continue;
         }
-        if (requireLineOfSight) {
-            bool unused = false;
-            if (!actor->HasLineOfSight(player, unused) && !player->HasLineOfSight(actor, unused)) {
-                continue;
-            }
+        if (requireLineOfSight && !InSight(actor, player)) {
+            continue;
         }
         result[i] = canJoin;
     }
@@ -980,8 +989,10 @@ std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::v
         setInt(handle, keys[kRelationshipRank], relationship ? 4 - static_cast<std::int32_t>(relationship->level.underlying()) : 0);
     }
     if (has(kVoiceType)) {
-        const auto* object = actor->GetBaseObject();
-        putString(keys[kVoiceType], PapyrusFormText("VoiceType", object ? object->GetObjectVoiceType() : nullptr));
+        // Read straight from the person's base, as leveled people's base already holds what their template gave. Not through
+        // GetObjectVoiceType: on 1.6.640 that call gave back the base's own address plus one instead of a voice type, which crashed the game
+        const auto* npc = actor->GetActorBase();
+        putString(keys[kVoiceType], PapyrusFormText("VoiceType", npc ? npc->voiceType : nullptr));
     }
     if (has(kIsEnemy)) {
         const auto target = actor->GetActorRuntimeData().currentCombatTarget.get();

@@ -27,10 +27,22 @@ namespace SKSE_HTTP_TypedDictionary
         }
     };
 
+    // Whether the value under @key is of typeName. Reading text or a list out of a value of another type reads past it and crashes the
+    // game, so getString and the list getters give their default then. The numbers and true/false are read as before. The caller holds
+    // the lock
+    static bool holds(int object, const std::string& key, std::string_view typeName) {
+        const auto dict = dicNestedDictionariesValues.find(object);
+        if (dict == dicNestedDictionariesValues.end() || !dict->second) {
+            return false;
+        }
+        const auto element = dict->second->_dicElements.find(key);
+        return element != dict->second->_dicElements.end() && element->second && element->second->getTypeName() == typeName;
+    }
+
     // Returns the value associated with the @key. If not, returns @default value
     std::string getString(int object, std::string key, std::string defaultValue){
         std::lock_guard<std::recursive_mutex> lock(dictionariesMutex);
-        if (dicNestedDictionariesValues.contains(object) && dicNestedDictionariesValues[object] && dicNestedDictionariesValues[object]->hasElement(key)) {
+        if (holds(object, key, "string")) {
             return dicNestedDictionariesValues[object]->getString(key);
         }
         return defaultValue;
@@ -70,40 +82,35 @@ namespace SKSE_HTTP_TypedDictionary
 
     std::vector<std::string> getStringArray(int object, std::string key){
         std::lock_guard<std::recursive_mutex> lock(dictionariesMutex);
-        if (dicNestedDictionariesValues.contains(object) && dicNestedDictionariesValues[object] &&
-            dicNestedDictionariesValues[object]->hasElement(key)) {
+        if (holds(object, key, "stringArray")) {
             return dicNestedDictionariesValues[object]->getStringArray(key);
         }
         return std::vector<std::string>();
     };
     std::vector<int> getIntArray(int object, std::string key){
         std::lock_guard<std::recursive_mutex> lock(dictionariesMutex);
-        if (dicNestedDictionariesValues.contains(object) && dicNestedDictionariesValues[object] &&
-            dicNestedDictionariesValues[object]->hasElement(key)) {
+        if (holds(object, key, "intArray")) {
             return dicNestedDictionariesValues[object]->getIntArray(key);
         }
         return std::vector<int>();
     };
     std::vector<float> getFloatArray(int object, std::string key){
         std::lock_guard<std::recursive_mutex> lock(dictionariesMutex);
-        if (dicNestedDictionariesValues.contains(object) && dicNestedDictionariesValues[object] &&
-            dicNestedDictionariesValues[object]->hasElement(key)) {
+        if (holds(object, key, "floatArray")) {
             return dicNestedDictionariesValues[object]->getFloatArray(key);
         }
         return std::vector<float>();
     };
     std::vector<bool> getBoolArray(int object, std::string key){
         std::lock_guard<std::recursive_mutex> lock(dictionariesMutex);
-        if (dicNestedDictionariesValues.contains(object) && dicNestedDictionariesValues[object] &&
-            dicNestedDictionariesValues[object]->hasElement(key)) {
+        if (holds(object, key, "boolArray")) {
             return dicNestedDictionariesValues[object]->getBoolArray(key);
         }
         return std::vector<bool>();
     };
     std::vector<int> getArrayOfNestedDictionaries(int object, std::string key){
         std::lock_guard<std::recursive_mutex> lock(dictionariesMutex);
-        if (dicNestedDictionariesValues.contains(object) && dicNestedDictionariesValues[object] &&
-            dicNestedDictionariesValues[object]->hasElement(key)) {
+        if (holds(object, key, "NestedDictionaryArray")) {
             return dicNestedDictionariesValues[object]->getArrayOfNestedDictionaries(key);
         }
         return std::vector<int>();
