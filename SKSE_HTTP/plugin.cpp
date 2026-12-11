@@ -879,6 +879,97 @@ std::int32_t FillActorBasics(RE::StaticFunctionTag*, std::int32_t handle, std::v
     return 1;
 }
 
+// Mantella's MantellaConversation.UpdateNpcsInConversationArray in one call: whether each person in the conversation is in a fight, written
+// under key into their actor settings (handles[i] is people[i]'s). From Papyrus it was three calls a person, each waiting for the next
+// frame. 1 when done; 0, as from an older SKSE_HTTP.dll, and Papyrus asks for each itself
+std::int32_t SetInCombatFlags(RE::StaticFunctionTag*, std::vector<std::int32_t> handles, std::vector<RE::TESForm*> people, std::string key) {
+    toLowerCase(&key); // As setBool from Papyrus stores it
+    const auto count = std::min(handles.size(), people.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        auto* actor = people[i] ? people[i]->As<RE::Actor>() : nullptr;
+        setBool(handles[i], key, actor && actor->IsInCombat()); // Someone gone is false, as IsInCombat on None gives in Papyrus
+    }
+    return 1;
+}
+
+// Mantella's MantellaConversation.BuildNearbyActorsContext, the people nearby for NPC actions, in one call: a dictionary for each person
+// with their name and their distance from `from` in meters, set as an array in handle, if there is anyone. keys: the array, the name, the
+// distance. From Papyrus it was two calls a person, each waiting for the next frame. 1 when done; 0, as from an older SKSE_HTTP.dll, when
+// nothing was written, and Papyrus asks for each value itself
+std::int32_t FillNearbyForActions(RE::StaticFunctionTag*, std::int32_t handle, std::vector<std::string> keys, std::vector<RE::Actor*> people,
+                                  RE::TESObjectREFR* from) {
+    if (!handle || !from || keys.size() != 3) {
+        return 0;
+    }
+    for (auto& key : keys) {
+        toLowerCase(&key); // As setString, setFloat and setNestedDictionariesArray from Papyrus store them
+    }
+    constexpr float toMeters = 1.0f / 71.0210f;
+    const auto origin = from->GetPosition();
+    std::vector<int> entries;
+    for (auto* actor : people) {
+        if (!actor) {
+            continue;
+        }
+        const int entry = createDictionary();
+        const std::string name(NameOf(actor->GetDisplayFullName()));
+        if (test_utf8(name)) { // As setString from Papyrus: a string that isn't valid UTF-8 isn't stored
+            setString(entry, keys[1], name);
+        }
+        setFloat(entry, keys[2], actor->GetPosition().GetDistance(origin) * toMeters);
+        entries.push_back(entry);
+    }
+    if (!entries.empty()) {
+        setArrayOfNestedDictionaries(handle, keys[0], entries);
+    }
+    return 1;
+}
+
+// Mantella's MantellaConversation.AddCurrentWeather and GetCurrentHourOfDay in one call, written into handle. Outdoors, the weather: a
+// dictionary under keys[0] with its form ID as text (as Papyrus turns an Int into a string) under keys[1], and its kind under keys[2] (as
+// Weather.GetClassification: 0 pleasant, 1 cloudy, 2 rainy, 3 snow, -1 none of these). The hour of the day, 0 to 23, under keys[3]. An empty
+// keys[0] leaves out the weather, an empty keys[3] the hour. From Papyrus it was about six calls, each waiting for the next frame. 1 when
+// done; 0, as from an older SKSE_HTTP.dll, when nothing was written, and Papyrus asks for each value itself
+std::int32_t FillWeatherAndHour(RE::StaticFunctionTag*, std::int32_t handle, std::vector<std::string> keys, RE::Actor* player) {
+    if (!handle || !player || keys.size() != 4) {
+        return 0;
+    }
+    for (auto& key : keys) {
+        toLowerCase(&key); // As setString, setInt and setNestedDictionary from Papyrus store them
+    }
+    if (!keys[0].empty()) {
+        const auto* cell = player->GetParentCell();
+        const bool isInterior = cell && cell->IsInteriorCell(); // As ObjectReference.IsInInterior
+        auto* sky = RE::Sky::GetSingleton();
+        const auto* weather = sky ? sky->currentWeather : nullptr; // As Weather.GetCurrentWeather
+        if (!isInterior && weather) {
+            using Flag = RE::TESWeather::WeatherDataFlag;
+            const auto flags = weather->data.flags;
+            std::int32_t kind = -1;
+            if (flags.any(Flag::kPleasant)) {
+                kind = 0;
+            } else if (flags.any(Flag::kCloudy)) {
+                kind = 1;
+            } else if (flags.any(Flag::kRainy)) {
+                kind = 2;
+            } else if (flags.any(Flag::kSnow)) {
+                kind = 3;
+            }
+            const int entry = createDictionary();
+            setString(entry, keys[1], std::to_string(static_cast<std::int32_t>(weather->GetFormID())));
+            setInt(entry, keys[2], kind);
+            setNestedDictionary(handle, keys[0], entry);
+        }
+    }
+    if (!keys[3].empty()) {
+        if (const auto* calendar = RE::Calendar::GetSingleton()) {
+            const float days = calendar->GetCurrentGameTime(); // As Utility.GetCurrentGameTime: days passed, the hour as the fraction
+            setInt(handle, keys[3], static_cast<std::int32_t>(std::floor((days - std::floor(days)) * 24.0f)));
+        }
+    }
+    return 1;
+}
+
 // true: runs at once, without waiting for the next frame. Only for functions that touch no game state: the dictionaries
 // have their own lock, and the request goes out on its own thread. Every one of them waited a frame (~16 ms) before
 // this, and building one person's details takes ~30 of them
@@ -931,6 +1022,9 @@ bool Bind(RE::BSScript::IVirtualMachine* vm) {
     vm->RegisterFunction("CountSameName", className, CountSameName);
     vm->RegisterFunction("CheckCanJoin", className, CheckCanJoin);
     vm->RegisterFunction("FillActorBasics", className, FillActorBasics);
+    vm->RegisterFunction("SetInCombatFlags", className, SetInCombatFlags);
+    vm->RegisterFunction("FillNearbyForActions", className, FillNearbyForActions);
+    vm->RegisterFunction("FillWeatherAndHour", className, FillWeatherAndHour);
     return true;
 };
 
